@@ -24,7 +24,6 @@ export async function searchDb(name, category, startPrice, stopPrice, db){
         params.push(parsedStartPrice);
         paramCounter++;
     } else if (startPrice !== null && startPrice !== undefined && startPrice !== '') {
-        // Log a warning if it's provided but not a valid number (e.g., "abc")
         console.warn(`searchDb: Invalid startPrice input ignored: ${startPrice}`);
     }
 
@@ -34,7 +33,6 @@ export async function searchDb(name, category, startPrice, stopPrice, db){
         params.push(parsedStopPrice);
         paramCounter++;
     } else if (stopPrice !== null && stopPrice !== undefined && stopPrice !== '') {
-        // Log a warning if it's provided but not a valid number
         console.warn(`searchDb: Invalid stopPrice input ignored: ${stopPrice}`);
     }
 
@@ -46,9 +44,6 @@ export async function searchDb(name, category, startPrice, stopPrice, db){
 
     sqlQuery += ' ORDER BY ast.name ASC';
 
-    // console.log('Generated SQL Query:', sqlQuery);
-    // console.log('Parameters:', params);
-
     try {
         const result = await db.query(sqlQuery, params);
         return result.rows;
@@ -59,10 +54,10 @@ export async function searchDb(name, category, startPrice, stopPrice, db){
 }
 
 let isSalesSchemaChecked = false;
-async function ensureClientSaleIdColumn(db) {
+async function ensureClientSaleIdColumn(client) {
     if (isSalesSchemaChecked) return;
     try {
-        await db.query(`
+        await client.query(`
             ALTER TABLE sales ADD COLUMN IF NOT EXISTS client_sale_id VARCHAR(100);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_client_sale_id ON sales (client_sale_id) WHERE client_sale_id IS NOT NULL;
         `);
@@ -73,31 +68,28 @@ async function ensureClientSaleIdColumn(db) {
 }
 
 // Function to record a sale
-export async function saveSale(userId, saleData, db, res){
+export async function saveSale(userId, saleData, client, res){
+    const items = saleData?.items;
+    const totalDiscountValue = parseFloat(saleData?.totalDiscount) || 0; 
+    const clientSaleId = saleData?.clientSaleId || saleData?.client_sale_id || null;
+    
+    // --- Initial Validation BEFORE acquiring transaction locks ---
+    if (!userId || !Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ message: 'Invalid sale data provided. User ID and items array are required.' });
+    }
+    
+    // Check for valid discount: it must not be negative.
+    if (totalDiscountValue < 0) {
+        return res.status(400).json({ message: 'Invalid discount value provided (cannot be negative).' });
+    }
+
     try {
-        await ensureClientSaleIdColumn(db);
-        await db.query('BEGIN');
-
-        const items = saleData.items;
-        const totalDiscountValue = parseFloat(saleData.totalDiscount) || 0; 
-        const clientSaleId = saleData.clientSaleId || saleData.client_sale_id || null;
-        
-        // --- Initial Validation ---
-        if (!userId || !Array.isArray(items) || items.length === 0) {
-            await db.query('ROLLBACK'); 
-
-            return res.status(400).json({ message: 'Invalid sale data provided. User ID and items array are required.' });
-        }
-        
-        // Check for valid discount: it must not be negative.
-        if (totalDiscountValue < 0) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({ message: 'Invalid discount value provided (cannot be negative).' });
-        }
+        await ensureClientSaleIdColumn(client);
+        await client.query('BEGIN');
 
         // --- Idempotency Check: Avoid Duplicate Sales ---
         if (clientSaleId) {
-            const existingSale = await db.query(
+            const existingSale = await client.query(
                 `SELECT s.id, s.user_id, s.total_amount, s.discount_applied, s.sale_date, u.username 
                  FROM sales s 
                  LEFT JOIN users u ON s.user_id = u.id 
@@ -106,7 +98,7 @@ export async function saveSale(userId, saleData, db, res){
             );
 
             if (existingSale.rows.length > 0) {
-                await db.query('COMMIT');
+                await client.query('COMMIT');
                 const saleRecord = existingSale.rows[0];
                 return { 
                     saleId: saleRecord.id,
@@ -124,13 +116,13 @@ export async function saveSale(userId, saleData, db, res){
         let totalSaleAmount = 0;
 
         const rawCustomerId = saleData.customerId;
-        const validCustomerId = (rawCustomerId && !isNaN(parseInt(rawCustomerId)) && (typeof rawCustomerId !== 'string' || !rawCustomerId.startsWith('local_'))) 
-            ? parseInt(rawCustomerId) 
+        const validCustomerId = (rawCustomerId && !isNaN(parseInt(rawCustomerId, 10)) && (typeof rawCustomerId !== 'string' || !rawCustomerId.startsWith('local_'))) 
+            ? parseInt(rawCustomerId, 10) 
             : null;
 
-        const saleResult = await db.query(
+        const saleResult = await client.query(
             `INSERT INTO sales (user_id, total_amount, discount_applied, customer_id, pay_route, bank_id, client_sale_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;`,
-            [userId, 0.00, 0.00, validCustomerId, saleData.payRoute, saleData.bank ? parseInt(saleData.bank) : null, clientSaleId]
+            [userId, 0.00, 0.00, validCustomerId, saleData.payRoute, saleData.bank ? parseInt(saleData.bank, 10) : null, clientSaleId]
         );
         const saleId = saleResult.rows[0].id;
 
@@ -139,12 +131,12 @@ export async function saveSale(userId, saleData, db, res){
             const { productId, quantity, sellPrice } = item;
 
             if (quantity <= 0 || sellPrice < 0 || !productId) {
-                await db.query('ROLLBACK');
+                await client.query('ROLLBACK');
                 return res.status(400).json({ message: `Invalid data for sale item. Product ID: ${productId}, Quantity: ${quantity}, Price: ${sellPrice}.` });
             }
 
             // FEFO logic to retrieve stock lots
-            let availableLotsResult = await db.query(
+            let availableLotsResult = await client.query(
                 `SELECT lot_id, quantity_in_lot, cost_per_unit, expiry_date
                  FROM stock_lots
                  WHERE product_id = $1 AND quantity_in_lot > 0
@@ -170,13 +162,11 @@ export async function saveSale(userId, saleData, db, res){
                 const quantityToSellFromLot = Math.min(remainingToSell, Number(lot.quantity_in_lot));
 
                 if (quantityToSellFromLot > 0) {
-                    // 1. COLLECT: Store the required update details for later execution
                     lotUpdates.push({
                         lotId: lot.lot_id,
                         quantity: quantityToSellFromLot,
                     });
 
-                    // 2. TRACE: Populate soldFromLots for sale_line_items insertion
                     soldFromLots.push({
                         lotId: lot.lot_id,
                         quantity: quantityToSellFromLot,
@@ -188,15 +178,13 @@ export async function saveSale(userId, saleData, db, res){
             }
 
             if (remainingToSell > 0) {
-                await db.query('ROLLBACK');
+                await client.query('ROLLBACK');
                 return res.status(400).json({ 
                     message: `Insufficient stock for Product ID: ${productId}. Requested: ${quantity}, Available in stock: ${currentTotalStock}.` 
                 });
             }
 
             // Perform a single, batched update for ALL affected lots for this product.
-
-            // 1. Build the dynamic CASE statement and WHERE clause list
             const lotIds = lotUpdates.map(u => u.lotId);
             let caseStatement = `CASE lot_id `;
             
@@ -205,14 +193,13 @@ export async function saveSale(userId, saleData, db, res){
             });
             caseStatement += `ELSE quantity_in_lot END`;
             
-            // 2. Execute the single batched query
             if (lotIds.length > 0) {
-                await db.query(
+                await client.query(
                     `UPDATE stock_lots
                     SET quantity_in_lot = ${caseStatement},
                         is_closed = (CASE WHEN (${caseStatement}) <= 0 THEN TRUE ELSE FALSE END),
                         last_updated_date = CURRENT_TIMESTAMP
-                    WHERE lot_id = ANY($1::int[]);`, // $1 is the array of lot IDs
+                    WHERE lot_id = ANY($1::int[]);`,
                     [lotIds] 
                 );
             }
@@ -223,49 +210,47 @@ export async function saveSale(userId, saleData, db, res){
                 totalLineCost += soldLot.quantity * soldLot.costPerUnit;
             }
             const lineItemSellingPrice = quantity * sellPrice;
-            // Accumulate the Gross Total before any discount
             totalSaleAmount += lineItemSellingPrice;
 
-            await db.query(
+            await client.query(
                 `INSERT INTO sale_line_items (sale_id, product_id, lot_id, quantity_sold, selling_price_per_unit, cost_at_sale)
                  VALUES ($1, $2, $3, $4, $5, $6);`,
                 [saleId, productId, soldFromLots[0]?.lotId || null, quantity, sellPrice, totalLineCost]
             );
 
             const newQuantity = currentTotalStock - quantity;
-            await logStockTransaction(db, {
+            await logStockTransaction(client, {
                 productId: productId,
                 changeAmount: -quantity,
                 oldQty: currentTotalStock,
                 newQty: newQuantity,
                 changeType: 'Sales',
-                costImpact: -totalLineCost, // Accurate combined cost of goods out
+                costImpact: -totalLineCost,
                 userId: userId,
                 saleId: saleId
             });
         }
+
         // --- Discount Application ---
         let discountToApply = totalDiscountValue;
 
-        // Ensure the applied discount doesn't exceed the gross total amount
         if (discountToApply > totalSaleAmount) {
              discountToApply = totalSaleAmount;
         }
 
-        // Calculate the final net total
         const finalNetSaleAmount = totalSaleAmount - discountToApply;
 
-        const updatedSaleResult = await db.query(
+        const updatedSaleResult = await client.query(
             `UPDATE sales 
             SET total_amount = $1, discount_applied = $2 
             WHERE id = $3
-            RETURNING id, user_id, total_amount, discount_applied, sale_date;`, // <-- Use RETURNING
+            RETURNING id, user_id, total_amount, discount_applied, sale_date;`,
             [finalNetSaleAmount, discountToApply, saleId] 
         );
 
         const saleRecord = updatedSaleResult.rows[0];
 
-        const userResult = await db.query(
+        const userResult = await client.query(
             `SELECT username 
             FROM users 
             WHERE id = $1;`,
@@ -273,23 +258,20 @@ export async function saveSale(userId, saleData, db, res){
         );
         const username = userResult.rows[0] ? userResult.rows[0].username : 'Unknown User';
 
-        await db.query('COMMIT');
+        await client.query('COMMIT');
 
-        // 6. Return the consolidated data
         return { 
             saleId: saleRecord.id,
             username: username,
             saleData: items,
-            totalAmount: parseFloat(saleRecord.total_amount).toFixed(2), // Net total
+            totalAmount: parseFloat(saleRecord.total_amount).toFixed(2),
             discountApplied: parseFloat(saleRecord.discount_applied).toFixed(2),
             saleDate: saleRecord.sale_date,
         };
 
     } catch (error) {
-        // This catch block is now primarily for unexpected DB errors
-        await db.query('ROLLBACK');
+        await client.query('ROLLBACK');
         console.error('Error processing sale (unexpected):', error.message || error);
-        
         throw new Error(`Failed to process sale due to an internal error, error: ${error.message || 'Unknown error'}`);
     }
 }

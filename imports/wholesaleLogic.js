@@ -1,15 +1,15 @@
 import logStockTransaction from "./updateStockChanges.js";
 
 /**
- * Perform a database search for products with wholesale pricing and packaging details
+ * Search products with wholesale pricing information
  */
-export async function searchWholesaleDb(name, category, startPrice, stopPrice, db) {
+export async function searchWholesaleDb(name, category, db) {
     const queryParts = [];
     const params = [];
     let paramCounter = 1;
 
     if (name) {
-        queryParts.push(`(ast.name ILIKE $${paramCounter} OR ast.barcode ILIKE $${paramCounter} OR ast.generic_name ILIKE $${paramCounter})`);
+        queryParts.push(`(ast.name ILIKE $${paramCounter} OR ast.barcode ILIKE $${paramCounter})`);
         params.push(`%${name}%`);
         paramCounter++;
     }
@@ -20,61 +20,59 @@ export async function searchWholesaleDb(name, category, startPrice, stopPrice, d
         paramCounter++;
     }
 
-    const parsedStartPrice = parseFloat(startPrice);
-    if (!isNaN(parsedStartPrice)) {
-        queryParts.push(`ast.wholesale_price >= $${paramCounter}`);
-        params.push(parsedStartPrice);
-        paramCounter++;
-    }
-
-    const parsedStopPrice = parseFloat(stopPrice);
-    if (!isNaN(parsedStopPrice)) {
-        queryParts.push(`ast.wholesale_price <= $${paramCounter}`);
-        params.push(parsedStopPrice);
-        paramCounter++;
-    }
-
     let sqlQuery = `
         SELECT 
-            ast.id AS item_id, 
-            ast.barcode, 
-            ast.name AS item_name, 
-            ast.generic_name,
-            ast.unit_selling_price, 
+            ast.id AS item_id,
+            ast.barcode,
+            ast.name AS item_name,
+            ast.unit_selling_price,
             ast.wholesale_price,
-            ast.wholesale_unit_id,
-            wu.name AS wholesale_unit,
-            COALESCE(ast.wholesale_multiplier, 1) AS wholesale_multiplier,
-            ast.total_quantity_in_stock, 
-            ast.last_cost_price, 
-            categories.name AS category_name, 
-            units.name AS unit_name 
-        FROM all_stocks ast 
-        LEFT JOIN units ON ast.unit_id = units.id 
+            ast.wholesale_multiplier,
+            ast.total_quantity_in_stock,
+            ast.last_cost_price,
+            categories.name AS category_name,
+            units.name AS base_unit_name,
+            wu.name AS wholesale_unit_name,
+            wu.id AS wholesale_unit_id
+        FROM all_stocks ast
+        JOIN units ON ast.unit_id = units.id
+        JOIN categories ON ast.category_id = categories.id
         LEFT JOIN wholesale_units wu ON ast.wholesale_unit_id = wu.id
-        LEFT JOIN categories ON ast.category_id = categories.id
     `;
 
     if (queryParts.length > 0) {
         sqlQuery += ' WHERE ' + queryParts.join(' AND ');
     }
 
-    sqlQuery += ' ORDER BY ast.name ASC';
+    sqlQuery += ' ORDER BY ast.name ASC;';
 
     try {
         const result = await db.query(sqlQuery, params);
         return result.rows;
     } catch (err) {
-        console.error('Wholesale search error:', err);
-        throw new Error(`Failed to perform wholesale search: ${err.message}`);
+        console.error('Database query error in searchWholesaleDb:', err);
+        throw new Error(`Failed to perform wholesale product search: ${err.message}`);
+    }
+}
+
+/**
+ * Fetch wholesale units dictionary
+ */
+export async function getWholesaleUnits(db) {
+    try {
+        const result = await db.query('SELECT id, name FROM wholesale_units ORDER BY name ASC;');
+        return result.rows;
+    } catch (err) {
+        console.error('Error fetching wholesale units:', err);
+        throw new Error('Failed to fetch wholesale units.');
     }
 }
 
 let isWholesaleSchemaChecked = false;
-async function ensureClientWholesaleIdColumn(db) {
+async function ensureClientWholesaleIdColumn(client) {
     if (isWholesaleSchemaChecked) return;
     try {
-        await db.query(`
+        await client.query(`
             ALTER TABLE wholesales ADD COLUMN IF NOT EXISTS client_wholesale_id VARCHAR(100);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_wholesales_client_wholesale_id ON wholesales (client_wholesale_id) WHERE client_wholesale_id IS NOT NULL;
         `);
@@ -87,29 +85,27 @@ async function ensureClientWholesaleIdColumn(db) {
 /**
  * Record a Wholesale transaction (FEFO stock lot deduction with unit multipliers)
  */
-export async function saveWholesale(userId, wholesaleData, db, res) {
+export async function saveWholesale(userId, wholesaleData, client, res) {
+    const items = wholesaleData?.items;
+    const totalDiscountValue = parseFloat(wholesaleData?.totalDiscount) || 0;
+    const clientWholesaleId = wholesaleData?.clientWholesaleId || wholesaleData?.client_wholesale_id || null;
+
+    // Upfront Validation BEFORE acquiring transaction locks
+    if (!userId || !Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ success: false, message: 'Invalid wholesale data provided. User ID and items array are required.' });
+    }
+
+    if (totalDiscountValue < 0) {
+        return res.status(400).json({ success: false, message: 'Invalid discount value provided (cannot be negative).' });
+    }
+
     try {
-        await ensureClientWholesaleIdColumn(db);
-        await db.query('BEGIN');
-
-        const items = wholesaleData.items;
-        const totalDiscountValue = parseFloat(wholesaleData.totalDiscount) || 0;
-        const clientWholesaleId = wholesaleData.clientWholesaleId || wholesaleData.client_wholesale_id || null;
-
-        // Validation
-        if (!userId || !Array.isArray(items) || items.length === 0) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({ success: false, message: 'Invalid wholesale data provided. User ID and items array are required.' });
-        }
-
-        if (totalDiscountValue < 0) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({ success: false, message: 'Invalid discount value provided (cannot be negative).' });
-        }
+        await ensureClientWholesaleIdColumn(client);
+        await client.query('BEGIN');
 
         // Idempotency Check: Avoid Duplicate Wholesales
         if (clientWholesaleId) {
-            const existingWholesale = await db.query(
+            const existingWholesale = await client.query(
                 `SELECT w.id, w.user_id, w.total_amount, w.discount_applied, w.wholesale_date, u.username 
                  FROM wholesales w 
                  LEFT JOIN users u ON w.user_id = u.id 
@@ -118,7 +114,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
             );
 
             if (existingWholesale.rows.length > 0) {
-                await db.query('COMMIT');
+                await client.query('COMMIT');
                 const wholesaleRecord = existingWholesale.rows[0];
                 return {
                     wholesaleId: wholesaleRecord.id,
@@ -135,11 +131,11 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
         // 1. Create Initial Wholesale Header
         let totalWholesaleAmount = 0;
         const rawCustomerId = wholesaleData.customerId;
-        const validCustomerId = (rawCustomerId && !isNaN(parseInt(rawCustomerId)) && (typeof rawCustomerId !== 'string' || !rawCustomerId.startsWith('local_'))) 
+        const validCustomerId = (rawCustomerId && !isNaN(parseInt(rawCustomerId, 10)) && (typeof rawCustomerId !== 'string' || !rawCustomerId.startsWith('local_'))) 
             ? parseInt(rawCustomerId, 10) 
             : null;
 
-        const wholesaleResult = await db.query(
+        const wholesaleResult = await client.query(
             `INSERT INTO wholesales (
                 user_id, 
                 total_amount, 
@@ -160,7 +156,6 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
             ]
         );
         const wholesaleId = wholesaleResult.rows[0].id;
-        const wholesaleDate = wholesaleResult.rows[0].wholesale_date;
 
         // 2. Process Line Items (FEFO Stock Lot Deductions)
         for (const item of items) {
@@ -173,7 +168,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
             const totalBaseUnitsToSell = quantity * unitMultiplier;
 
             if (quantity <= 0 || wholesalePrice < 0 || !productId) {
-                await db.query('ROLLBACK');
+                await client.query('ROLLBACK');
                 return res.status(400).json({
                     success: false,
                     message: `Invalid wholesale item data. Product ID: ${productId}, Quantity: ${quantity}, Price: ${wholesalePrice}.`
@@ -181,7 +176,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
             }
 
             // Retrieve available lots sorted by expiry date (FEFO)
-            let availableLotsResult = await db.query(
+            let availableLotsResult = await client.query(
                 `SELECT lot_id, quantity_in_lot, cost_per_unit, expiry_date
                  FROM stock_lots
                  WHERE product_id = $1 AND quantity_in_lot > 0
@@ -217,7 +212,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
             }
 
             if (remainingBaseUnitsToSell > 0) {
-                await db.query('ROLLBACK');
+                await client.query('ROLLBACK');
                 return res.status(400).json({
                     success: false,
                     message: `Insufficient stock for product. Required: ${totalBaseUnitsToSell} base units (${quantity} ${wholesaleUnitName}s), Available in stock: ${currentTotalStock} base units.`
@@ -233,7 +228,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
             caseStatement += `ELSE quantity_in_lot END`;
 
             if (lotIds.length > 0) {
-                await db.query(
+                await client.query(
                     `UPDATE stock_lots
                      SET quantity_in_lot = ${caseStatement},
                          is_closed = (CASE WHEN (${caseStatement}) <= 0 THEN TRUE ELSE FALSE END),
@@ -249,7 +244,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
 
             let wholesaleUnitId = item.wholesaleUnitId || item.wholesale_unit_id || null;
             if (!wholesaleUnitId && wholesaleUnitName) {
-                const wuRes = await db.query('SELECT id FROM wholesale_units WHERE name = $1', [wholesaleUnitName]);
+                const wuRes = await client.query('SELECT id FROM wholesale_units WHERE name = $1', [wholesaleUnitName]);
                 if (wuRes.rows.length > 0) {
                     wholesaleUnitId = wuRes.rows[0].id;
                 }
@@ -262,7 +257,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
             }
 
             // Insert single consolidated line item for this wholesale product
-            await db.query(
+            await client.query(
                 `INSERT INTO wholesale_line_items 
                  (wholesale_id, product_id, lot_id, quantity_sold, wholesale_unit_id, unit_multiplier, total_base_units, selling_price_per_unit, cost_at_sale)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);`,
@@ -281,7 +276,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
 
             // Log stock transaction for wholesale
             const newQty = currentTotalStock - totalBaseUnitsToSell;
-            await logStockTransaction(db, {
+            await logStockTransaction(client, {
                 productId: productId,
                 changeAmount: -totalBaseUnitsToSell,
                 oldQty: currentTotalStock,
@@ -300,7 +295,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
         }
         const finalNetWholesaleAmount = totalWholesaleAmount - discountToApply;
 
-        const updatedWholesaleResult = await db.query(
+        const updatedWholesaleResult = await client.query(
             `UPDATE wholesales 
              SET total_amount = $1, discount_applied = $2 
              WHERE id = $3
@@ -309,10 +304,10 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
         );
         const wholesaleRecord = updatedWholesaleResult.rows[0];
 
-        const userResult = await db.query(`SELECT username FROM users WHERE id = $1;`, [wholesaleRecord.user_id]);
+        const userResult = await client.query(`SELECT username FROM users WHERE id = $1;`, [wholesaleRecord.user_id]);
         const username = userResult.rows[0] ? userResult.rows[0].username : 'Unknown User';
 
-        await db.query('COMMIT');
+        await client.query('COMMIT');
 
         return {
             wholesaleId: wholesaleRecord.id,
@@ -324,7 +319,7 @@ export async function saveWholesale(userId, wholesaleData, db, res) {
         };
 
     } catch (error) {
-        await db.query('ROLLBACK');
+        await client.query('ROLLBACK');
         console.error('Error processing wholesale:', error);
         throw new Error(`Failed to process wholesale: ${error.message || 'Unknown error'}`);
     }

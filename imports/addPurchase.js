@@ -1,20 +1,19 @@
 import logStockTransaction from './updateStockChanges.js'; // Ensure path is correct
 
-export default async function savePurchase(userId, purchaseData, db, res) {
+export default async function savePurchase(userId, purchaseData, client, res) {
+    const items = purchaseData?.items;
+    const supplierId = purchaseData?.supplierId;
+
+    // 1. Initial Validation BEFORE acquiring transaction locks
+    if (!userId || !Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ message: 'Invalid purchase data provided. Items array is required.' });
+    }
+
     try {
-        await db.query('BEGIN');
-
-        const items = purchaseData.items;
-        const supplierId = purchaseData.supplierId;
-
-        // 1. Initial Validation
-        if (!userId || !Array.isArray(items) || items.length === 0) {
-            await db.query('ROLLBACK');
-            return res.status(400).json({ message: 'Invalid purchase data provided.' });
-        }
+        await client.query('BEGIN');
 
         // 2. Create Purchase Header
-        const purchaseResult = await db.query(
+        const purchaseResult = await client.query(
             `INSERT INTO purchases (user_id, total_amount, supplier_id) VALUES ($1, $2, $3) RETURNING id;`,
             [userId, 0.00, supplierId]
         );
@@ -33,7 +32,7 @@ export default async function savePurchase(userId, purchaseData, db, res) {
 
             // Strict Validation
             if (quantity <= 0 || unitCost <= 0 || !productId) {
-                await db.query('ROLLBACK');
+                await client.query('ROLLBACK');
                 return res.status(400).json({ message: `Invalid item data for ${displayName}` });
             }
 
@@ -41,20 +40,20 @@ export default async function savePurchase(userId, purchaseData, db, res) {
             if (expiryDate && String(expiryDate).trim() !== '') {
                 const eDate = new Date(expiryDate);
                 if (isNaN(eDate.getTime())) {
-                    await db.query('ROLLBACK');
+                    await client.query('ROLLBACK');
                     return res.status(400).json({ message: `${displayName} has an invalid expiry date.` });
                 }
                 const currentDate = new Date();
                 currentDate.setHours(0, 0, 0, 0);
                 if (eDate < currentDate) {
-                    await db.query('ROLLBACK');
+                    await client.query('ROLLBACK');
                     return res.status(400).json({ message: `${displayName} has an expiry date in the past.` });
                 }
                 lotExpiry = expiryDate;
             }
 
             if (parseFloat(unitCost) > parseFloat(unitSellPrice)) {
-                await db.query('ROLLBACK');
+                await client.query('ROLLBACK');
                 return res.status(400).json({ message: `Unit cost cannot be greater than unit price for ${displayName}` });
             }
 
@@ -62,7 +61,7 @@ export default async function savePurchase(userId, purchaseData, db, res) {
             totalPurchaseAmount += lineTotalCost;
 
             // A. Insert Line Item
-            const purchaseLineResult = await db.query(
+            const purchaseLineResult = await client.query(
                 `INSERT INTO purchase_line_items (purchase_id, product_id, quantity_purchased, cost_per_unit)
                  VALUES ($1, $2, $3, $4) RETURNING id;`,
                 [purchaseId, productId, quantity, unitCost]
@@ -70,7 +69,7 @@ export default async function savePurchase(userId, purchaseData, db, res) {
             const purchaseLineItemId = purchaseLineResult.rows[0].id;
 
             // B. Create Stock Lot (This increases quantity via your database trigger)
-            const lotResult = await db.query(
+            const lotResult = await client.query(
                 `INSERT INTO stock_lots (product_id, quantity_in_lot, cost_per_unit, expiry_date)
                  VALUES ($1, $2, $3, $4) RETURNING lot_id;`,
                 [productId, quantity, unitCost, lotExpiry]
@@ -78,35 +77,33 @@ export default async function savePurchase(userId, purchaseData, db, res) {
             const newLotId = lotResult.rows[0].lot_id;
 
             // C. Link Lot to Line Item
-            await db.query('UPDATE purchase_line_items SET lot_id = $1 WHERE id = $2', [newLotId, purchaseLineItemId]);
+            await client.query('UPDATE purchase_line_items SET lot_id = $1 WHERE id = $2', [newLotId, purchaseLineItemId]);
 
             // D. Fetch quantity for Ledger (The snapshot)
-            // Note: If you have a trigger on stock_lots that updates total_quantity_in_stock, 
-            // you need to fetch the 'new' quantity and subtract change to get 'old'
-            const stockCheck = await db.query(
+            const stockCheck = await client.query(
                 `SELECT total_quantity_in_stock FROM all_stocks WHERE id = $1`,
                 [productId]
             );
 
-            const newTotalStock = parseInt(stockCheck.rows[0].total_quantity_in_stock);
-            const oldTotalStock = newTotalStock - quantity; // Because the lot insert already added the quantity
+            const newTotalStock = parseInt(stockCheck.rows[0].total_quantity_in_stock, 10);
+            const oldTotalStock = newTotalStock - quantity;
 
-            // E. Record Audit Log using your helper
-            await logStockTransaction(db, {
+            // E. Record Audit Log
+            await logStockTransaction(client, {
                 productId: productId,
                 changeAmount: quantity,
                 oldQty: oldTotalStock,
                 newQty: newTotalStock,
                 changeType: 'Purchase',
-                costImpact: lineTotalCost, // Monetary value added to inventory
+                costImpact: lineTotalCost,
                 userId: userId,
-                purchaseId: purchaseId, // Links to this specific purchase
+                purchaseId: purchaseId,
                 lotId: newLotId
             });
 
             // F. Update Product Metadata (Prices)
             if (rawWholesalePrice !== undefined && rawWholesalePrice !== null && rawWholesalePrice !== '') {
-                await db.query(
+                await client.query(
                     `UPDATE all_stocks SET 
                         last_updated_date = NOW(),
                         last_cost_price = $1,
@@ -116,7 +113,7 @@ export default async function savePurchase(userId, purchaseData, db, res) {
                     [unitCost, unitSellPrice, wholesalePrice, productId]
                 );
             } else {
-                await db.query(
+                await client.query(
                     `UPDATE all_stocks SET 
                         last_updated_date = NOW(),
                         last_cost_price = $1,
@@ -128,16 +125,16 @@ export default async function savePurchase(userId, purchaseData, db, res) {
         }
 
         // 4. Update Header Total
-        await db.query(
+        await client.query(
             `UPDATE purchases SET total_amount = $1 WHERE id = $2;`,
             [totalPurchaseAmount, purchaseId]
         );
 
-        await db.query('COMMIT');
+        await client.query('COMMIT');
         return { success: true, purchaseId: purchaseId };
 
     } catch (error) {
-        await db.query('ROLLBACK');
+        await client.query('ROLLBACK');
         console.error('Purchase Error:', error.message);
         throw error;
     }

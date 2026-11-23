@@ -61,8 +61,10 @@ app.use(session({
 app.use(passport.initialize());
 app.use(passport.session());
 
-//Starting database connection
-db.connect();
+// Test database connection
+db.query('SELECT 1')
+    .then(() => console.log('Database connected successfully.'))
+    .catch(err => console.error('Database connection error:', err));
 
 // ---- Auth / Role Middleware ----
 
@@ -700,42 +702,45 @@ app.patch("/api/customer-debts/:id/clear", isAdmin, async (req, res) => {
 
     if (!payRoute) return res.status(400).json({ success: false, message: 'Payment route is required.' });
 
+    const client = await db.connect();
     try {
-        await db.query('BEGIN');
+        await client.query('BEGIN');
 
         // Fetch the debt to get sale_id and confirm it's pending
-        const debtResult = await db.query(
+        const debtResult = await client.query(
             'SELECT id, sale_id, status FROM customer_debts WHERE id = $1',
             [id]
         );
         if (debtResult.rows.length === 0) {
-            await db.query('ROLLBACK');
+            await client.query('ROLLBACK');
             return res.status(404).json({ success: false, message: 'Debt not found.' });
         }
         const debt = debtResult.rows[0];
         if (debt.status !== 'pending') {
-            await db.query('ROLLBACK');
+            await client.query('ROLLBACK');
             return res.status(400).json({ success: false, message: 'Debt is already cleared.' });
         }
 
         // Mark debt as cleared
-        await db.query(
+        await client.query(
             "UPDATE customer_debts SET status = 'cleared', last_updated = NOW() WHERE id = $1",
             [id]
         );
 
         // Update the linked sale's pay_route (and bank_id if applicable)
-        await db.query(
+        await client.query(
             'UPDATE sales SET pay_route = $1, bank_id = $2 WHERE id = $3',
             [payRoute, bankId ? parseInt(bankId) : null, debt.sale_id]
         );
 
-        await db.query('COMMIT');
+        await client.query('COMMIT');
 
         res.json({ success: true, message: 'Debt cleared successfully.' });
     } catch (err) {
-        await db.query('ROLLBACK');
+        await client.query('ROLLBACK');
         res.status(500).json({ success: false, message: `Couldn't clear debt: ${err.message}` });
+    } finally {
+        client.release();
     }
 });
 
@@ -1198,6 +1203,11 @@ app.post("/api/process-damaged", isAdmin, async (req, res) => {
 // Process Purchase
 app.post("/api/process-purchase", canPurchase, async (req, res) => {
     const userId = req.user ? req.user.id : 1;
+    const items = req.body?.items;
+    if (!userId || !Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ success: false, message: "Invalid purchase data provided. Items array is required." });
+    }
+
     const client = await db.connect();
     try {
         await savePurchase(userId, req.body, client, res);
@@ -1216,23 +1226,36 @@ app.post("/api/process-sale", isAuthenticated, async (req, res) => {
     const userId = req.user ? req.user.id : 1;
     const saleData = req.body;
 
-    const discountVal = parseFloat(saleData.totalDiscount) || 0;
+    const discountVal = parseFloat(saleData?.totalDiscount) || 0;
+    if (discountVal < 0) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid discount value provided (cannot be negative)."
+        });
+    }
     if (discountVal > 0 && !hasPermission(req.user, 'can_discount')) {
         return res.status(403).json({
             success: false,
             message: "You do not have permission to apply discounts."
         });
     }
+    if (!saleData || !Array.isArray(saleData.items) || saleData.items.length === 0) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid sale data provided. Items array is required."
+        });
+    }
 
+    const client = await db.connect();
     try {
-        const newSale = await sales.saveSale(userId, saleData, db, res);
+        const newSale = await sales.saveSale(userId, saleData, client, res);
         if (newSale && newSale.saleId) {
             res.status(201).json({
                 success: true,
                 message: `Sale successfully processed!`,
                 contents: newSale
             });
-        } else {
+        } else if (!res.headersSent) {
             res.status(400).json({
                 success: false,
                 message: "Sale could not be saved. Invalid data or internal issue.",
@@ -1240,11 +1263,15 @@ app.post("/api/process-sale", isAuthenticated, async (req, res) => {
             });
         }
     } catch (err) {
-        res.status(500).json({
-            success: false,
-            message: `Failed to process sale: ${err.message}`,
-            error: err.message
-        });
+        if (!res.headersSent) {
+            res.status(500).json({
+                success: false,
+                message: `Failed to process sale: ${err.message}`,
+                error: err.message
+            });
+        }
+    } finally {
+        client.release();
     }
 });
 
@@ -1253,23 +1280,36 @@ app.post("/api/process-wholesale", canWholesale, async (req, res) => {
     const userId = req.user ? req.user.id : 1;
     const wholesaleData = req.body;
 
-    const discountVal = parseFloat(wholesaleData.totalDiscount) || 0;
+    const discountVal = parseFloat(wholesaleData?.totalDiscount) || 0;
+    if (discountVal < 0) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid discount value provided (cannot be negative)."
+        });
+    }
     if (discountVal > 0 && !hasPermission(req.user, 'can_discount')) {
         return res.status(403).json({
             success: false,
             message: "You do not have permission to apply discounts."
         });
     }
+    if (!wholesaleData || !Array.isArray(wholesaleData.items) || wholesaleData.items.length === 0) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid wholesale data provided. Items array is required."
+        });
+    }
 
+    const client = await db.connect();
     try {
-        const newWholesale = await wholesale.saveWholesale(userId, wholesaleData, db, res);
+        const newWholesale = await wholesale.saveWholesale(userId, wholesaleData, client, res);
         if (newWholesale && newWholesale.wholesaleId) {
             res.status(201).json({
                 success: true,
                 message: `Wholesale successfully processed!`,
                 contents: newWholesale
             });
-        } else {
+        } else if (!res.headersSent) {
             res.status(400).json({
                 success: false,
                 message: "Wholesale could not be saved. Invalid data or internal issue.",
@@ -1277,11 +1317,15 @@ app.post("/api/process-wholesale", canWholesale, async (req, res) => {
             });
         }
     } catch (err) {
-        res.status(500).json({
-            success: false,
-            message: `Failed to process wholesale: ${err.message}`,
-            error: err.message
-        });
+        if (!res.headersSent) {
+            res.status(500).json({
+                success: false,
+                message: `Failed to process wholesale: ${err.message}`,
+                error: err.message
+            });
+        }
+    } finally {
+        client.release();
     }
 });
 

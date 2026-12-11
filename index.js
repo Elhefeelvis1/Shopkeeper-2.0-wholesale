@@ -1441,7 +1441,7 @@ app.post("/api/searchSales", isAuthenticated, async (req, res) => {
         }
 
         const whereClause = queryParts.length > 0 ? `WHERE ${queryParts.join(' AND ')}` : '';
-        const limitClause = !canViewAll ? 'LIMIT 5' : '';
+        const limitClause = !canViewAll ? 'LIMIT 2' : '';
 
         const salesQuery = `
             SELECT 

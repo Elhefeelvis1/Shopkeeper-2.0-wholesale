@@ -25,6 +25,10 @@ const PreviousSalesModal = ({ isOpen, onClose, shopDetails, user: propUser }) =>
   const [searched, setSearched] = useState(false);
   const [expandedSaleId, setExpandedSaleId] = useState(null);
   const [receiptData, setReceiptData] = useState(null);
+  const [salesHistoryLimit, setSalesHistoryLimit] = useState(() => {
+    const parsed = parseInt(user?.permissions?.sales_history_limit, 10);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 2;
+  });
 
   const isAdmin = user?.role === 'administrator';
   const canAudit = isAdmin || Boolean(user?.permissions?.can_audit);
@@ -99,6 +103,9 @@ const PreviousSalesModal = ({ isOpen, onClose, shopDetails, user: propUser }) =>
       const res = await axios.post('/api/searchSales', paramsToUse);
       if (res.data && res.data.success) {
         const fetchedSales = res.data.sales || [];
+        if (Number.isFinite(res.data.salesHistoryLimit) && res.data.salesHistoryLimit >= 1) {
+          setSalesHistoryLimit(res.data.salesHistoryLimit);
+        }
         setSales(fetchedSales);
         calculateStats(fetchedSales);
       } else {
@@ -432,7 +439,7 @@ const PreviousSalesModal = ({ isOpen, onClose, shopDetails, user: propUser }) =>
             ) : (
               <div className="flex items-center justify-between bg-indigo-50/40 px-4 py-3 rounded-2xl border border-indigo-100">
                 <span className="text-xs font-medium text-gray-700">
-                  Showing today's recorded sales entries
+                  Showing up to your last {salesHistoryLimit} {salesHistoryLimit === 1 ? 'sale' : 'sales'} from today
                 </span>
                 <button
                   type="button"

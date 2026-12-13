@@ -9,12 +9,17 @@ export async function registerUser(username, password, role, db, permissions = n
         can_audit: false,
         can_purchase: false,
         can_discount: false,
-        can_view_wholesale: true
+        can_view_wholesale: true,
+        sales_history_limit: 2
     };
 
-    const userPermissions = permissions && typeof permissions === 'object' 
-        ? JSON.stringify({ ...defaultPermissions, ...permissions }) 
-        : JSON.stringify(defaultPermissions);
+    const mergedPermissions = permissions && typeof permissions === 'object'
+        ? { ...defaultPermissions, ...permissions }
+        : { ...defaultPermissions };
+    const parsedLimit = parseInt(mergedPermissions.sales_history_limit, 10);
+    mergedPermissions.sales_history_limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? parsedLimit : 2;
+
+    const userPermissions = JSON.stringify(mergedPermissions);
 
     try {
         const user = await db.query("SELECT * FROM users WHERE username = $1", [username]);

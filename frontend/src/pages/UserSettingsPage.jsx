@@ -32,7 +32,18 @@ const UserSettingsPage = () => {
     can_audit: false,
     can_purchase: false,
     can_discount: false,
-    can_view_wholesale: true
+    can_view_wholesale: true,
+    sales_history_limit: 2
+  };
+
+  const normalizePermissions = (perms) => {
+    const parsed = perms
+      ? (typeof perms === 'string' ? JSON.parse(perms) : perms)
+      : {};
+    const merged = { ...DEFAULT_PERMISSIONS, ...parsed };
+    const parsedLimit = parseInt(merged.sales_history_limit, 10);
+    merged.sales_history_limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? parsedLimit : 2;
+    return merged;
   };
 
   // Forms state
@@ -78,7 +89,11 @@ const UserSettingsPage = () => {
     if (isAddingUser) return;
     setIsAddingUser(true);
     try {
-      const res = await axios.post('/api/users', addForm);
+      const payload = {
+        ...addForm,
+        permissions: normalizePermissions(addForm.permissions)
+      };
+      const res = await axios.post('/api/users', payload);
       if (res.data.success) {
         showToast('success', res.data.message);
         setIsAddUserModalOpen(false);
@@ -102,7 +117,11 @@ const UserSettingsPage = () => {
     if (isEditingUser) return;
     setIsEditingUser(true);
     try {
-      const res = await axios.put(`/api/users/${selectedUser.id}`, editForm);
+      const payload = {
+        ...editForm,
+        permissions: normalizePermissions(editForm.permissions)
+      };
+      const res = await axios.put(`/api/users/${selectedUser.id}`, payload);
       if (res.data.success) {
         showToast('success', res.data.message);
         setIsEditUserModalOpen(false);
@@ -225,6 +244,47 @@ const UserSettingsPage = () => {
               </div>
             );
           })}
+
+          <div className={`pt-2.5 mt-1 border-t border-gray-200/80 flex items-center justify-between gap-3 px-2 py-1.5 rounded-lg ${permissions.can_audit ? 'opacity-60' : ''}`}>
+            <div className="flex-1 pr-2">
+              <label className="text-sm font-semibold text-gray-800 block">
+                Recent Sales View Limit
+              </label>
+              <div className="text-xs text-gray-500 leading-snug">
+                {permissions.can_audit
+                  ? 'Unlimited while Auditor Mode is enabled.'
+                  : 'Maximum number of recent sales this rep can view (default: 2).'}
+              </div>
+            </div>
+            <input
+              type="number"
+              min="1"
+              step="1"
+              disabled={Boolean(permissions.can_audit)}
+              value={permissions.sales_history_limit ?? 2}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setForm({
+                  ...form,
+                  permissions: {
+                    ...permissions,
+                    sales_history_limit: raw === '' ? '' : Math.max(1, parseInt(raw, 10) || 1)
+                  }
+                });
+              }}
+              onBlur={(e) => {
+                const parsed = parseInt(e.target.value, 10);
+                setForm({
+                  ...form,
+                  permissions: {
+                    ...permissions,
+                    sales_history_limit: Number.isFinite(parsed) && parsed >= 1 ? parsed : 2
+                  }
+                });
+              }}
+              className="w-20 px-2.5 py-1.5 text-sm font-semibold text-center bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
+            />
+          </div>
         </div>
       </div>
     );
@@ -289,9 +349,7 @@ const UserSettingsPage = () => {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {users.map((u) => {
-                  const perms = u.permissions 
-                    ? (typeof u.permissions === 'string' ? JSON.parse(u.permissions) : u.permissions) 
-                    : DEFAULT_PERMISSIONS;
+                  const perms = normalizePermissions(u.permissions);
 
                   return (
                     <tr key={u.id} className="hover:bg-gray-50/50 transition">
@@ -313,9 +371,13 @@ const UserSettingsPage = () => {
                           </span>
                         ) : (
                           <div className="flex flex-wrap gap-1.5 max-w-xs">
-                            {perms.can_audit && (
+                            {perms.can_audit ? (
                               <span className="text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-md">
-                                Auditor
+                                Auditor (Unlimited Sales)
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-md">
+                                Sales Limit: {perms.sales_history_limit}
                               </span>
                             )}
                             {perms.can_purchase && (
@@ -333,9 +395,6 @@ const UserSettingsPage = () => {
                                 Wholesale
                               </span>
                             )}
-                            {!perms.can_audit && !perms.can_purchase && !perms.can_discount && !perms.can_view_wholesale && (
-                              <span className="text-[11px] text-gray-400 italic">No extra permissions</span>
-                            )}
                           </div>
                         )}
                       </td>
@@ -347,7 +406,7 @@ const UserSettingsPage = () => {
                               setEditForm({ 
                                 username: u.username, 
                                 role: u.role,
-                                permissions: u.permissions ? (typeof u.permissions === 'string' ? JSON.parse(u.permissions) : u.permissions) : { ...DEFAULT_PERMISSIONS }
+                                permissions: normalizePermissions(u.permissions)
                               });
                               setIsEditUserModalOpen(true);
                             }}

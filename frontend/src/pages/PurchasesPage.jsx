@@ -188,11 +188,10 @@ const PurchasesPage = () => {
               <button
                 disabled={isProcessing}
                 onClick={handleCheckout}
-                className={`w-full flex-1 px-6 py-3 text-white font-bold rounded-xl transition shadow-lg ${
-                  isProcessing
+                className={`w-full flex-1 px-6 py-3 text-white font-bold rounded-xl transition shadow-lg ${isProcessing
                     ? 'bg-indigo-400 cursor-not-allowed'
                     : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200 cursor-pointer'
-                }`}
+                  }`}
               >
                 {isProcessing ? 'Processing...' : 'Process Purchase'}
               </button>
@@ -210,96 +209,157 @@ const PurchasesPage = () => {
             </span>
           </div>
 
-          <div className="flex-1 overflow-x-auto p-0">
+          <div className="flex-1 overflow-auto p-0">
             {cart.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-gray-400">
                 <Truck size={48} className="mb-4 opacity-20" />
                 <p>Select items to receive stock.</p>
               </div>
             ) : (
-              <table className="w-full text-left border-collapse min-w-[850px]">
-                <thead>
-                  <tr className="bg-gray-50 text-gray-500 text-xs uppercase tracking-wider border-b border-gray-200">
-                    <th className="px-4 py-3 font-medium">Item</th>
-                    <th className="px-4 py-3 font-medium w-24">Qty</th>
-                    {user.role === "administrator" && (<th className="px-4 py-3 font-medium w-32">Total Cost</th>)}
-                    {user.role === "administrator" && (<th className="px-4 py-3 font-medium w-32">Unit Cost</th>)}
-                    {user.role === "administrator" && (<th className="px-4 py-3 font-medium w-32">Sell Price</th>)}
-                    {user.role === "administrator" && (<th className="px-4 py-3 font-medium w-32">Wholesale Price</th>)}
-                    <th className="px-4 py-3 font-medium w-40">
+              <table className={`w-full table-fixed text-left border-collapse ${user.role === "administrator" ? "min-w-[990px]" : "min-w-[500px]"}`}>
+                <thead className="sticky top-0 z-20">
+                  <tr className="bg-gray-50 text-gray-500 text-[11px] uppercase tracking-wider border-b border-gray-200">
+                    <th className="sticky left-0 z-30 bg-gray-50 px-2.5 py-2.5 font-semibold border-r border-gray-200/80">Item</th>
+                    <th className="px-1.5 py-2.5 font-semibold w-[74px]">Qty</th>
+                    {user.role === "administrator" && (<th className="px-1.5 py-2.5 font-semibold w-[118px]">Total Cost</th>)}
+                    {user.role === "administrator" && (<th className="px-1.5 py-2.5 font-semibold w-[114px]">Unit Cost</th>)}
+                    {user.role === "administrator" && (<th className="px-1.5 py-2.5 font-semibold w-[114px]">Sell Price</th>)}
+                    {user.role === "administrator" && (<th className="px-1.5 py-2.5 font-semibold w-[118px]">Wholesale</th>)}
+                    <th className="px-1.5 py-2.5 font-semibold w-[142px]">
                       <div className="inline-flex items-center gap-1 group relative cursor-help">
                         <span>Exp Date</span>
-                        <Info size={14} className="text-gray-400 group-hover:text-indigo-600 transition-colors" />
-                        <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover:block z-30 w-52 p-2 bg-gray-900 text-white text-xs rounded-lg shadow-xl font-normal normal-case pointer-events-none text-center">
+                        <Info size={13} className="text-gray-400 group-hover:text-indigo-600 transition-colors" />
+                        <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 hidden group-hover:block z-40 w-52 p-2 bg-gray-900 text-white text-xs rounded-lg shadow-xl font-normal normal-case pointer-events-none text-center">
                           Optional. Leave blank for non-perishable goods without an expiration date.
-                          <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900"></div>
+                          <div className="absolute bottom-full left-1/2 -translate-x-1/2 border-4 border-transparent border-b-gray-900"></div>
                         </div>
                       </div>
                     </th>
-                    {user.role === "administrator" && <th className="px-4 py-3 font-medium text-right">Total</th>}
-                    <th className="px-4 py-3 font-medium text-center w-16">Act</th>
+                    {user.role === "administrator" && <th className="px-2.5 py-2.5 font-semibold text-right w-[104px]">Total</th>}
+                    <th className="px-1 py-2.5 font-semibold text-center w-[42px]">Act</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 text-sm">
-                  {cart.map((item) => (
-                    <tr key={item.item_id} className={`transition-colors ${(Array.isArray(highlightedCartRow) ? highlightedCartRow.includes(item.item_id) : highlightedCartRow === item.item_id) ? 'bg-yellow-100' : 'bg-white hover:bg-gray-50'}`}>
-                      <td className="px-4 py-3 font-semibold text-gray-800">{item.item_name}</td>
-                      <td className="px-4 py-3">
-                        <input type="number" min="1" placeholder="0" className="w-full px-2 py-1 border rounded" value={item.quantity} onChange={(e) => updateCartItem(item.item_id, 'quantity', e.target.value)} />
-                      </td>
-                      {user.role === "administrator" && (
-                        <td className="px-4 py-3">
-                          <div className="flex items-center">
-                            <span className="text-gray-500 mr-1">₦</span>
-                            <input type="number" step="0.01" placeholder="0" className="w-full px-2 py-1 border rounded" value={item.total_cost} onChange={(e) => updateCartItem(item.item_id, 'total_cost', e.target.value)} />
-                          </div>
+                  {cart.map((item) => {
+                    const isHighlighted = Array.isArray(highlightedCartRow)
+                      ? highlightedCartRow.includes(item.item_id)
+                      : highlightedCartRow === item.item_id;
+                    const rowBgClass = isHighlighted ? 'bg-yellow-100' : 'bg-white hover:bg-gray-50';
+                    const stickyBgClass = isHighlighted ? 'bg-yellow-100' : 'bg-white group-hover:bg-gray-50';
+                    const currencyInputClass = "block w-full ps-6 pe-2 py-1.5 bg-gray-50/50 border border-gray-300 text-gray-900 text-sm font-medium rounded-lg focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none tabular-nums placeholder:text-gray-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none";
+
+                    return (
+                      <tr key={item.item_id} className={`group transition-colors ${rowBgClass}`}>
+                        <td
+                          title={item.item_name}
+                          className={`sticky left-0 z-10 px-2.5 py-2 font-semibold text-gray-800 text-xs sm:text-sm whitespace-normal break-words leading-snug border-r border-gray-100 transition-colors ${stickyBgClass}`}
+                        >
+                          {item.item_name}
                         </td>
-                      )}
-                      {user.role === "administrator" && (
-                        <td className="px-4 py-3">
-                          <div className="flex items-center">
-                            <span className="text-gray-500 mr-1">₦</span>
-                            <input type="number" step="0.01" className="w-full px-2 py-1 border rounded" value={item.unit_cost} onChange={(e) => updateCartItem(item.item_id, 'unit_cost', e.target.value)} />
-                          </div>
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="number"
+                            min="1"
+                            placeholder="0"
+                            className="block w-full px-2 py-1.5 bg-gray-50/50 border border-gray-300 text-gray-900 text-sm font-medium text-center rounded-lg focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none tabular-nums placeholder:text-gray-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            value={item.quantity}
+                            onChange={(e) => updateCartItem(item.item_id, 'quantity', e.target.value)}
+                          />
                         </td>
-                      )}
-                      {user.role === "administrator" && (
-                        <td className="px-4 py-3">
-                          <div className="flex items-center">
-                            <span className="text-gray-500 mr-1">₦</span>
-                            <input type="number" step="0.01" className="w-full px-2 py-1 border rounded" value={item.unit_price} onChange={(e) => updateCartItem(item.item_id, 'unit_price', e.target.value)} />
-                          </div>
+                        {user.role === "administrator" && (
+                          <td className="px-1.5 py-1.5">
+                            <div className="relative">
+                              <div className="absolute inset-y-0 start-0 flex items-center ps-2.5 pointer-events-none">
+                                <span className="text-xs font-medium text-gray-400">₦</span>
+                              </div>
+                              <input
+                                type="number"
+                                step="0.01"
+                                placeholder="0"
+                                className={currencyInputClass}
+                                value={item.total_cost}
+                                onChange={(e) => updateCartItem(item.item_id, 'total_cost', e.target.value)}
+                              />
+                            </div>
+                          </td>
+                        )}
+                        {user.role === "administrator" && (
+                          <td className="px-1.5 py-1.5">
+                            <div className="relative">
+                              <div className="absolute inset-y-0 start-0 flex items-center ps-2.5 pointer-events-none">
+                                <span className="text-xs font-medium text-gray-400">₦</span>
+                              </div>
+                              <input
+                                type="number"
+                                step="0.01"
+                                placeholder="0"
+                                className={currencyInputClass}
+                                value={item.unit_cost}
+                                onChange={(e) => updateCartItem(item.item_id, 'unit_cost', e.target.value)}
+                              />
+                            </div>
+                          </td>
+                        )}
+                        {user.role === "administrator" && (
+                          <td className="px-1.5 py-1.5">
+                            <div className="relative">
+                              <div className="absolute inset-y-0 start-0 flex items-center ps-2.5 pointer-events-none">
+                                <span className="text-xs font-medium text-gray-400">₦</span>
+                              </div>
+                              <input
+                                type="number"
+                                step="0.01"
+                                placeholder="0"
+                                className={currencyInputClass}
+                                value={item.unit_price}
+                                onChange={(e) => updateCartItem(item.item_id, 'unit_price', e.target.value)}
+                              />
+                            </div>
+                          </td>
+                        )}
+                        {user.role === "administrator" && (
+                          <td className="px-1.5 py-1.5">
+                            <div className="relative">
+                              <div className="absolute inset-y-0 start-0 flex items-center ps-2.5 pointer-events-none">
+                                <span className="text-xs font-medium text-gray-400">₦</span>
+                              </div>
+                              <input
+                                type="number"
+                                step="0.01"
+                                placeholder="0"
+                                className={currencyInputClass}
+                                value={item.wholesale_price}
+                                onChange={(e) => updateCartItem(item.item_id, 'wholesale_price', e.target.value)}
+                              />
+                            </div>
+                          </td>
+                        )}
+                        <td className="px-1.5 py-1.5">
+                          <input
+                            type="date"
+                            value={item.expiry_date || ''}
+                            onChange={(e) => updateCartItem(item.item_id, 'expiry_date', e.target.value)}
+                            title="Optional: Leave blank for non-perishable goods"
+                            className="block w-full px-2 py-1.5 bg-gray-50/50 border border-gray-300 text-gray-800 text-xs sm:text-sm rounded-lg focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none"
+                          />
                         </td>
-                      )}
-                      {user.role === "administrator" && (
-                        <td className="px-4 py-3">
-                          <div className="flex items-center">
-                            <span className="text-gray-500 mr-1">₦</span>
-                            <input type="number" step="0.01" className="w-full px-2 py-1 border rounded" value={item.wholesale_price} onChange={(e) => updateCartItem(item.item_id, 'wholesale_price', e.target.value)} />
-                          </div>
+                        {user.role === "administrator" && (
+                          <td className="px-2.5 py-2 text-right font-semibold text-indigo-600 whitespace-nowrap tabular-nums text-xs sm:text-sm">
+                            ₦{formatMoney(parseFloat(item.unit_cost || 0) * parseInt(item.quantity || 0))}
+                          </td>
+                        )}
+                        <td className="px-1 py-1.5 text-center">
+                          <button
+                            onClick={() => removeFromCart(item.item_id)}
+                            title="Remove item"
+                            className="text-red-400 hover:text-red-600 hover:bg-red-50 p-1 rounded-lg transition-colors cursor-pointer"
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         </td>
-                      )}
-                      <td className="px-4 py-3 min-w-[150px]">
-                        <input
-                          type="date"
-                          value={item.expiry_date || ''}
-                          onChange={(e) => updateCartItem(item.item_id, 'expiry_date', e.target.value)}
-                          title="Optional: Leave blank for non-perishable goods"
-                          className="w-full px-2 py-1 border rounded bg-white text-gray-800 focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
-                        />
-                      </td>
-                      {user.role === "administrator" && (
-                        <td className="px-4 py-3 text-right font-medium text-indigo-600">
-                          ₦{formatMoney(parseFloat(item.unit_cost || 0) * parseInt(item.quantity || 0))}
-                        </td>
-                      )}
-                      <td className="px-4 py-3 text-center">
-                        <button onClick={() => removeFromCart(item.item_id)} className="text-red-400 hover:text-red-600 p-1 cursor-pointer">
-                          <Trash2 size={16} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}

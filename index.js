@@ -1441,7 +1441,25 @@ app.post("/api/searchSales", isAuthenticated, async (req, res) => {
         }
 
         const whereClause = queryParts.length > 0 ? `WHERE ${queryParts.join(' AND ')}` : '';
-        const limitClause = !canViewAll ? 'LIMIT 2' : '';
+        let limitClause = '';
+        let appliedSalesLimit = null;
+        if (!canViewAll) {
+            let userPerms = req.user.permissions;
+            try {
+                const permResult = await db.query('SELECT permissions FROM users WHERE id = $1', [req.user.id]);
+                if (permResult.rows.length > 0) {
+                    userPerms = permResult.rows[0].permissions;
+                }
+            } catch (e) { /* fallback to session permissions */ }
+            if (typeof userPerms === 'string') {
+                try { userPerms = JSON.parse(userPerms); } catch (e) { userPerms = {}; }
+            }
+            const parsedLimit = parseInt(userPerms?.sales_history_limit, 10);
+            appliedSalesLimit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? parsedLimit : 2;
+            limitClause = `LIMIT $${paramCounter}`;
+            params.push(appliedSalesLimit);
+            paramCounter++;
+        }
 
         const salesQuery = `
             SELECT 
@@ -1467,7 +1485,7 @@ app.post("/api/searchSales", isAuthenticated, async (req, res) => {
         const salesResult = await db.query(salesQuery, params);
 
         if (salesResult.rows.length === 0) {
-            return res.json({ success: true, sales: [] });
+            return res.json({ success: true, sales: [], salesHistoryLimit: appliedSalesLimit });
         }
 
         const saleIds = salesResult.rows.map(r => r.sale_id);
@@ -1501,7 +1519,7 @@ app.post("/api/searchSales", isAuthenticated, async (req, res) => {
             items: itemsBySaleId[sale.sale_id] || []
         }));
 
-        res.json({ success: true, sales });
+        res.json({ success: true, sales, salesHistoryLimit: appliedSalesLimit });
     } catch (err) {
         console.error(err);
         res.status(500).json({ success: false, error: err.message });
@@ -2013,11 +2031,15 @@ app.put('/api/users/:id', isAdmin, async (req, res) => {
         can_audit: false,
         can_purchase: false,
         can_discount: false,
-        can_view_wholesale: true
+        can_view_wholesale: true,
+        sales_history_limit: 2
     };
-    const userPermissions = permissions && typeof permissions === 'object'
-        ? JSON.stringify({ ...defaultPermissions, ...permissions })
-        : JSON.stringify(defaultPermissions);
+    const mergedPermissions = permissions && typeof permissions === 'object'
+        ? { ...defaultPermissions, ...permissions }
+        : { ...defaultPermissions };
+    const parsedLimit = parseInt(mergedPermissions.sales_history_limit, 10);
+    mergedPermissions.sales_history_limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? parsedLimit : 2;
+    const userPermissions = JSON.stringify(mergedPermissions);
 
     try {
         const result = await db.query(
